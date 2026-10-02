@@ -1,0 +1,12 @@
+{
+  "timeout": 10,
+  "delay": 0.02,
+  "max_pages": null,
+  "max_depth": null,
+  "max_requests": null,
+  "verification": true,
+  "pdf_reports": true,
+  "plugins": [],
+  "crawl_workers": 4,
+  "intensity": 4
+}

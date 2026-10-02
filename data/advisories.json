@@ -1,0 +1,14 @@
+{
+  "reviewed_at": "2026-10-01",
+  "description": "Small starter feed. This is not a complete CVE database or a declaration of current software support.",
+  "advisories": [
+    {
+      "id": "CVE-2020-11022",
+      "products": ["jQuery"],
+      "affected": ">=1.2,<3.5.0",
+      "severity": "Medium",
+      "reference": "https://github.com/jquery/jquery/security/advisories/GHSA-gxr4-xjj5-5px2",
+      "recommendation": "Use a vendor-fixed jQuery release and review whether untrusted HTML reaches DOM manipulation methods. This advisory's patched boundary is 3.5.0."
+    }
+  ]
+}

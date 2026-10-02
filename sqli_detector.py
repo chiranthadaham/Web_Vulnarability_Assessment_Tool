@@ -27,7 +27,7 @@ Purpose:
     Potential SQLi Finding
            |
            v
-    Verification  (verifier.py — NOT this module)
+    Verification  (verifier.py â€” NOT this module)
 
 Important honesty note
 -----------------------
@@ -35,12 +35,12 @@ Exactly as with xss_detector.py: no black-box scanner can be "100%
 accurate". SQL injection detection here relies on three signals of
 differing reliability:
 
-    * Error-based   — a DBMS error signature appears after a syntax-
+    * Error-based   â€” a DBMS error signature appears after a syntax-
                        breaking character is injected and did NOT
                        already appear on the unmodified baseline page.
                        This is the strongest signal this module has.
-    * Boolean-based — a "…OR true" payload behaves like the baseline
-                       page while a "…AND false" payload behaves
+    * Boolean-based â€” a "â€¦OR true" payload behaves like the baseline
+                       page while a "â€¦AND false" payload behaves
                        differently. This is only meaningful if the
                        page is stable to begin with, so a self-
                        similarity check on two baseline requests runs
@@ -48,7 +48,7 @@ differing reliability:
                        is simply too dynamic (timestamps, CSRF tokens,
                        random IDs, ads, etc.) for diffing to mean
                        anything.
-    * Time-based    — a SLEEP()/WAITFOR-style payload measurably
+    * Time-based    â€” a SLEEP()/WAITFOR-style payload measurably
                        delays the response, confirmed with a repeat
                        request to rule out ordinary network jitter.
                        This is the noisiest signal and is OFF by
@@ -57,7 +57,7 @@ differing reliability:
                        on its own.
 
 Every result carries status "Potential" and a confidence level, never
-"Confirmed" — that determination is Phase 8's (verifier.py) job.
+"Confirmed" â€” that determination is Phase 8's (verifier.py) job.
 
 What this module does NOT do:
     * It does not attempt to extract, dump, alter, or delete any real
@@ -94,7 +94,7 @@ TECHNIQUE_TIME = "time_based"
 #
 # These are the same widely-published, generic fingerprint patterns
 # used across the security community (visible in server stack traces
-# whenever a raw DB error leaks to the response) — recognizing them is
+# whenever a raw DB error leaks to the response) â€” recognizing them is
 # standard defensive tooling, not an attack technique in itself.
 # ----------------------------------------------------------------------
 
@@ -110,14 +110,14 @@ DB_ERROR_PATTERNS = [
                             r"SQL command not properly ended|SQL syntax.*?error", re.IGNORECASE)),
 ]
 
-# Minimal syntax-breaking probes. These don't try to *do* anything —
+# Minimal syntax-breaking probes. These don't try to *do* anything â€”
 # they just try to make an unsanitized query invalid so the DBMS (or
 # an ORM wrapping it) throws a visible error.
 ERROR_PROBES = ["'", "\"", "\\", "')", "\")", "';--", "\";--"]
 
 
 # ----------------------------------------------------------------------
-# Boolean-based payload pairs (parallel lists — index i's true/false
+# Boolean-based payload pairs (parallel lists â€” index i's true/false
 # probes use the same quoting/comment style, so only the injected
 # logic differs between them).
 # ----------------------------------------------------------------------
@@ -175,7 +175,7 @@ class SQLiScanResult:
     findings: list = field(default_factory=list)   # list[SQLiFinding]
     parameters_tested: int = 0
     requests_sent: int = 0
-    skipped_unstable: list = field(default_factory=list)  # "url::param" — page too dynamic to diff
+    skipped_unstable: list = field(default_factory=list)  # "url::param" â€” page too dynamic to diff
     errors: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -230,7 +230,7 @@ class SQLiDetector:
         enable_time_based: bool = False,
         time_delay: int = 4,
         stability_similarity_threshold: float = 0.90,
-        max_findings_per_parameter: int = 2,
+        max_findings_per_parameter: int | None = None,
     ):
         """
         Parameters
@@ -241,7 +241,7 @@ class SQLiDetector:
             it is opt-in rather than run automatically.
         time_delay : int
             Seconds requested in SLEEP()/WAITFOR payloads. Kept small
-            (a few seconds) by default — enough to distinguish from
+            (a few seconds) by default â€” enough to distinguish from
             network jitter without holding a connection open for long.
         stability_similarity_threshold : float
             Two baseline requests are compared before boolean-based
@@ -310,7 +310,7 @@ class SQLiDetector:
 
         # --- Error-based -------------------------------------------------
         for probe in ERROR_PROBES:
-            if findings_here >= self.max_findings_per_parameter:
+            if self.max_findings_per_parameter is not None and findings_here >= self.max_findings_per_parameter:
                 return
             finding = self._probe_get_error(parsed, base_params, parameter, original_value,
                                              probe, baseline_text, result)
@@ -321,7 +321,7 @@ class SQLiDetector:
         # --- Boolean-based -------------------------------------------------
         if is_stable:
             for true_probe, false_probe in zip(BOOLEAN_TRUE_PROBES, BOOLEAN_FALSE_PROBES):
-                if findings_here >= self.max_findings_per_parameter:
+                if self.max_findings_per_parameter is not None and findings_here >= self.max_findings_per_parameter:
                     return
                 finding = self._probe_get_boolean(parsed, base_params, parameter, original_value,
                                                    true_probe, false_probe,
@@ -336,14 +336,14 @@ class SQLiDetector:
                 result.skipped_unstable.append(key)
 
         # --- Time-based (opt-in) --------------------------------------
-        if self.enable_time_based and findings_here < self.max_findings_per_parameter:
+        if self.enable_time_based and (self.max_findings_per_parameter is None or findings_here < self.max_findings_per_parameter):
             finding = self._probe_get_time(parsed, base_params, parameter, original_value,
                                             baseline_elapsed, result)
             if finding is not None:
                 result.findings.append(finding)
 
     # ------------------------------------------------------------------
-    # Baseline handling (GET only — forms are re-fetched fresh each time
+    # Baseline handling (GET only â€” forms are re-fetched fresh each time
     # since re-submitting a form "as-is" for a baseline is often not
     # meaningful, e.g. login forms with no valid credentials to reuse)
     # ------------------------------------------------------------------
@@ -404,7 +404,7 @@ class SQLiDetector:
             if not match:
                 continue
             # If the same signature already appears on the unmodified
-            # baseline, it's not caused by our probe — skip it.
+            # baseline, it's not caused by our probe â€” skip it.
             if pattern.search(baseline_text):
                 continue
 
@@ -497,7 +497,7 @@ class SQLiDetector:
                 continue
 
             # Require a second, independent confirmation before trusting
-            # a timing signal — a single slow response is too easily
+            # a timing signal â€” a single slow response is too easily
             # explained by ordinary network/server jitter.
             elapsed_second = self._timed_get(test_url, result, parameter, dbms_hint)
             if elapsed_second is None or elapsed_second < threshold:
@@ -547,7 +547,7 @@ class SQLiDetector:
         findings_here = 0
 
         for probe in ERROR_PROBES:
-            if findings_here >= self.max_findings_per_parameter:
+            if self.max_findings_per_parameter is not None and findings_here >= self.max_findings_per_parameter:
                 return
             finding = self._probe_form_error(form, parameter, all_field_names, probe, baseline_text, result)
             if finding is not None:
@@ -556,7 +556,7 @@ class SQLiDetector:
 
         if is_stable:
             for true_probe, false_probe in zip(BOOLEAN_TRUE_PROBES, BOOLEAN_FALSE_PROBES):
-                if findings_here >= self.max_findings_per_parameter:
+                if self.max_findings_per_parameter is not None and findings_here >= self.max_findings_per_parameter:
                     return
                 finding = self._probe_form_boolean(form, parameter, all_field_names, true_probe, false_probe,
                                                     baseline_text, baseline_status, result)
@@ -718,7 +718,7 @@ def main():
               f"and {len(crawl_result.forms)} form(s).")
         result = scan_for_sqli(crawl_result, enable_time_based=enable_time_based)
     except ImportError:
-        parameter = input("web_crawler.py not found — enter a single GET parameter name to test: ").strip()
+        parameter = input("web_crawler.py not found â€” enter a single GET parameter name to test: ").strip()
         detector = SQLiDetector(enable_time_based=enable_time_based)
         result = detector.test_url_parameter(target, parameter)
 

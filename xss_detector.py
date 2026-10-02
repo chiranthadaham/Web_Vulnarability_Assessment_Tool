@@ -25,16 +25,16 @@ Design goal (see README, Phase 6):
     Potential XSS Finding
            |
            v
-    Verification  (verifier.py — NOT this module)
+    Verification  (verifier.py â€” NOT this module)
 
 Important honesty note
 -----------------------
-No dynamic scanner — this one included — can be "100% accurate". This
+No dynamic scanner â€” this one included â€” can be "100% accurate". This
 module cannot execute JavaScript in a real browser, so it can never
 *prove* a payload actually ran; it can only show that attacker-controlled
 markup was reflected unescaped in a context where a browser plausibly
 would execute it. That is why every result produced here has status
-"Potential" and a confidence level, never "Confirmed" — Phase 8
+"Potential" and a confidence level, never "Confirmed" â€” Phase 8
 (verifier.py) is what turns a potential finding into a confirmed one
 (e.g. with a headless browser or manual review). Reporting this module's
 output as ground truth would misrepresent what black-box reflection
@@ -129,7 +129,7 @@ PAYLOAD_TEMPLATES = [
         severity_if_raw="High",
     ),
 
-    # Double-quoted HTML attribute breakout with an event handler —
+    # Double-quoted HTML attribute breakout with an event handler â€”
     # the classic case where input lands inside value="...".
     PayloadTemplate(
         name="dquote_attr_breakout",
@@ -283,7 +283,7 @@ def classify_reflection(response_text: str, payload: str, token: str) -> tuple[s
     caller can pull an evidence snippet and work out context around the
     *actual* reflection point rather than the start of the payload.
     """
-    # 1. Exact, unescaped reflection — the strongest possible signal.
+    # 1. Exact, unescaped reflection â€” the strongest possible signal.
     idx = response_text.find(payload)
     if idx != -1:
         return REFLECTION_RAW, idx, len(payload)
@@ -318,7 +318,7 @@ class XSSDetector:
         timeout: int = 10,
         user_agent: str = "University-Web-Vulnerability-Scanner/1.0",
         thorough: bool = False,
-        max_findings_per_parameter: int = 3,
+        max_findings_per_parameter: int | None = None,
     ):
         """
         Parameters
@@ -354,7 +354,7 @@ class XSSDetector:
         crawler. `crawl_result` is expected to expose `.target`,
         `.parameters` (url -> set of names) and `.forms` (list of
         objects with .action, .method, .inputs), matching the
-        CrawlResult produced by web_crawler.py — but any object with
+        CrawlResult produced by web_crawler.py â€” but any object with
         that shape will work.
         """
         result = XSSScanResult(target=getattr(crawl_result, "target", ""))
@@ -394,7 +394,7 @@ class XSSDetector:
 
         findings_here = 0
         for template in templates:
-            if findings_here >= self.max_findings_per_parameter:
+            if self.max_findings_per_parameter is not None and findings_here >= self.max_findings_per_parameter:
                 break
             finding = self._probe_get(parsed, base_params, parameter, template, result, return_finding=True)
             if finding is not None:
@@ -465,7 +465,7 @@ class XSSDetector:
 
         findings_here = 0
         for template in templates:
-            if findings_here >= self.max_findings_per_parameter:
+            if self.max_findings_per_parameter is not None and findings_here >= self.max_findings_per_parameter:
                 break
             finding = self._probe_form(form, parameter, all_field_names, template, result, return_finding=True)
             if finding is not None:
@@ -589,7 +589,7 @@ def main():
               f"and {len(crawl_result.forms)} form(s).")
         result = scan_for_xss(crawl_result)
     except ImportError:
-        parameter = input("web_crawler.py not found — enter a single GET parameter name to test: ").strip()
+        parameter = input("web_crawler.py not found â€” enter a single GET parameter name to test: ").strip()
         detector = XSSDetector()
         result = detector.test_url_parameter(target, parameter)
 

@@ -7,7 +7,7 @@ Part of the Web Vulnerability Detection and Risk Assessment Scanner.
 Purpose:
     Starting from a validated target URL, map out the application's
     attack surface AND collect the extra signals the expanded detector
-    set needs — not just "here are the parameters" but "here is what
+    set needs â€” not just "here are the parameters" but "here is what
     is worth testing them for."
 
 This module still does NOT perform vulnerability testing. It collects
@@ -44,11 +44,13 @@ from urllib.parse import urljoin, urlparse, urldefrag, parse_qsl
 from xml.etree import ElementTree
 
 import requests
+import threading
+from scan_control import check_cancelled
 from bs4 import BeautifulSoup, Comment
 
 
 # ----------------------------------------------------------------------
-# Heuristic name lists — used to flag *candidate* params for the
+# Heuristic name lists â€” used to flag *candidate* params for the
 # relevant detector, not to make a verdict. The verifier module still
 # has final say on whether something is actually exploitable.
 # ----------------------------------------------------------------------
@@ -126,7 +128,7 @@ class CrawlResult:
     pages_crawled: int = 0
 
     # ------------------------------------------------------------------
-    # Export methods — write this crawl's data straight to a document.
+    # Export methods â€” write this crawl's data straight to a document.
     # Standalone: only needs csv/json/pathlib/datetime from stdlib,
     # no dependency on finding_manager, verifier, or report_generator.
     # ------------------------------------------------------------------
@@ -280,7 +282,7 @@ class CrawlResult:
             )
 
         html = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Crawl Summary — {self.target}</title>
+<html><head><meta charset="utf-8"><title>Crawl Summary â€” {self.target}</title>
 <style>
   body {{ font-family: Arial, sans-serif; margin: 2rem; background: #f7f7f9; }}
   h1, h2 {{ margin-top: 1.5rem; }}
@@ -324,41 +326,49 @@ class WebCrawler:
     def __init__(
         self,
         base_url: str,
-        max_depth: int = 2,
-        max_pages: int = 100,
+        max_depth: int | None = None,
+        max_pages: int | None = None,
         timeout: int = 10,
         user_agent: str = "University-Web-Vulnerability-Scanner/1.0",
         request_delay: float = 0.0,
         max_workers: int = 10,
+        session=None,
+        scope_manager=None,
     ):
         self.base_url = base_url
         self.base_host = urlparse(base_url).hostname
         self.max_depth = max_depth
         self.max_pages = max_pages
         self.timeout = timeout
-        self.request_delay = request_delay  # politeness delay — only applied when max_workers=1
+        self.request_delay = request_delay  # politeness delay â€” only applied when max_workers=1
         self.max_workers = max_workers        # concurrent in-flight requests per crawl depth
 
-        self.session = requests.Session()
+        self.scope_manager = scope_manager
+        self.session = session if session is not None else requests.Session()
         self.session.headers.update({"User-Agent": user_agent})
 
         # Connection pool sized to match worker count, otherwise requests
         # silently queues connections behind the scenes and threading
-        # buys nothing — this is the part people usually forget.
+        # buys nothing â€” this is the part people usually forget.
         adapter = requests.adapters.HTTPAdapter(
             pool_connections=max_workers, pool_maxsize=max_workers
         )
-        self.session.mount("http://", adapter)
-        self.session.mount("https://", adapter)
+        if session is None:
+            self.session.mount("http://", adapter)
+            self.session.mount("https://", adapter)
 
         self.result = CrawlResult(target=base_url)
         self._visited: set = set()
+        self._network_slots = threading.BoundedSemaphore(max_workers)
+        self._script_pool = None
 
     # ------------------------------------------------------------------
     # Scope / normalization
     # ------------------------------------------------------------------
 
     def _in_scope(self, url: str) -> bool:
+        if self.scope_manager is not None:
+            return self.scope_manager.allows(url)
         try:
             host = urlparse(url).hostname
         except Exception:
@@ -371,7 +381,7 @@ class WebCrawler:
         return clean
 
     # ------------------------------------------------------------------
-    # robots.txt / sitemap.xml — cheap source of hidden paths
+    # robots.txt / sitemap.xml â€” cheap source of hidden paths
     # ------------------------------------------------------------------
 
     def _load_robots_and_sitemap(self) -> None:
@@ -425,7 +435,7 @@ class WebCrawler:
     def _extract_js_endpoints(self, soup: BeautifulSoup, page_url: str) -> set:
         """
         Returns the set of endpoint-looking strings found in this page's
-        inline and external scripts. Pure — does not touch self.result,
+        inline and external scripts. Pure â€” does not touch self.result,
         so it's safe to call from a worker thread; the caller merges
         the returned set afterward.
         """
@@ -440,22 +450,36 @@ class WebCrawler:
         # here (inside the same worker call) means they ride along with
         # the page's own concurrent slot instead of adding a second,
         # separate round of sequential requests afterward.
-        for script in soup.find_all("script", src=True):
-            js_url = urljoin(page_url, script["src"])
-            if not self._in_scope(js_url):
-                continue
-            try:
-                resp = self.session.get(js_url, timeout=self.timeout)
-                if resp.status_code == 200 and "javascript" in resp.headers.get("Content-Type", "").lower() or js_url.endswith(".js"):
-                    matches.update(JS_ENDPOINT_PATTERN.findall(resp.text))
-            except requests.exceptions.RequestException:
-                continue
+        urls = [urljoin(page_url, script["src"]) for script in soup.find_all("script", src=True)]
+        urls = [url for url in urls if self._in_scope(url)]
+        if self._script_pool is None or self.max_workers == 1:
+            for url in urls:
+                matches.update(self._fetch_script_endpoints(url))
+        else:
+            # Separate executor avoids page workers waiting on their own pool.
+            futures = [self._script_pool.submit(self._fetch_script_endpoints, url) for url in urls]
+            for future in futures:
+                matches.update(future.result())
 
         return matches
 
+    def _discovery_get(self, url, **kwargs):
+        with self._network_slots:
+            check_cancelled(getattr(self.session, 'cancel_event', None))
+            return self.session.get(url, **kwargs)
+
+    def _fetch_script_endpoints(self, url):
+        try:
+            response = self._discovery_get(url, timeout=self.timeout)
+            if (response.status_code == 200 and "javascript" in response.headers.get("Content-Type", "").lower()) or url.endswith(".js"):
+                return set(JS_ENDPOINT_PATTERN.findall(response.text))
+        except requests.exceptions.RequestException:
+            pass
+        return set()
+
     def _extract_forms(self, soup: BeautifulSoup, page_url: str) -> list:
         """
-        Returns the list of FormInfo discovered on this page. Pure — does
+        Returns the list of FormInfo discovered on this page. Pure â€” does
         not touch self.result.csrf_candidates; the caller (crawl(), in
         the main thread) filters csrf_candidate forms out of the
         returned list itself. Keeping this pure is what makes it safe
@@ -520,18 +544,26 @@ class WebCrawler:
     # Processed one BFS depth-level at a time: every URL at the current
     # depth is fetched CONCURRENTLY (up to max_workers in flight), then
     # the main thread merges results and builds the next level. This is
-    # the main speed win — crawling is I/O-bound (waiting on network),
+    # the main speed win â€” crawling is I/O-bound (waiting on network),
     # so overlapping requests instead of doing them one-by-one is a
     # large real-world speedup for the same amount of work.
     #
     # Discovery rules are unchanged: same max_depth, same max_pages cap,
-    # same scope restriction, same dedup via self._visited — all of
+    # same scope restriction, same dedup via self._visited â€” all of
     # that bookkeeping still happens in the main thread only, so there's
     # no risk of two threads discovering the same link and double-
     # queuing it.
     # ------------------------------------------------------------------
 
     def crawl(self) -> CrawlResult:
+        with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="script-discovery") as pool:
+            self._script_pool = pool
+            try:
+                return self._crawl_pages()
+            finally:
+                self._script_pool = None
+
+    def _crawl_pages(self) -> CrawlResult:
         self._load_robots_and_sitemap()
 
         start_url = self._normalize(self.base_url)
@@ -539,9 +571,8 @@ class WebCrawler:
         current_level = [(start_url, 0)]
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            while current_level and self.result.pages_crawled < self.max_pages:
-                remaining_budget = self.max_pages - self.result.pages_crawled
-                batch = current_level[:remaining_budget]
+            while current_level and (self.max_pages is None or self.result.pages_crawled < self.max_pages):
+                batch = current_level if self.max_pages is None else current_level[:self.max_pages - self.result.pages_crawled]
 
                 futures = [
                     executor.submit(self._process_url, url, depth)
@@ -579,14 +610,14 @@ class WebCrawler:
 
     def _process_url(self, url: str, depth: int):
         """
-        Runs in a worker thread. Fetches the page and — if it's HTML —
+        Runs in a worker thread. Fetches the page and â€” if it's HTML â€”
         parses it and extracts forms, JS endpoints, and outgoing links
         in the same call, so all of that I/O (including any external
         .js files) happens concurrently with every other in-flight URL
         at this depth rather than serially afterward.
 
         Returns a plain tuple (not touching self.result) so the main
-        thread does all shared-state mutation itself — that's what
+        thread does all shared-state mutation itself â€” that's what
         keeps this safe to run across multiple threads at once.
         """
         page_info, html = self._fetch(url)
@@ -595,9 +626,10 @@ class WebCrawler:
             return url, depth, page_info, [], [], set()
 
         soup = BeautifulSoup(html, "html.parser")
+        page_info.comments = self._extract_comments(soup)
         forms = self._extract_forms(soup, url)
         js_matches = self._extract_js_endpoints(soup, url)
-        links = self._extract_links(soup, url) if depth < self.max_depth else []
+        links = self._extract_links(soup, url) if self.max_depth is None or depth < self.max_depth else []
 
         return url, depth, page_info, forms, links, js_matches
 
@@ -608,7 +640,7 @@ class WebCrawler:
         content type; only returns HTML text when the response is HTML.
         """
         try:
-            response = self.session.get(url, timeout=self.timeout, allow_redirects=True)
+            response = self._discovery_get(url, timeout=self.timeout, allow_redirects=True)
         except requests.exceptions.RequestException as error:
             self.result.errors[url] = str(error)
             return None, None
@@ -646,14 +678,12 @@ class WebCrawler:
             page_info.is_directory_listing = any(
                 marker in response.text for marker in DIRECTORY_LISTING_MARKERS
             )
-            soup_for_comments = BeautifulSoup(response.text, "html.parser")
-            page_info.comments = self._extract_comments(soup_for_comments)
             return page_info, response.text
 
         return page_info, None
 
 
-def crawl_target(base_url: str, max_depth: int = 2, max_pages: int = 100) -> CrawlResult:
+def crawl_target(base_url: str, max_depth: int | None = None, max_pages: int | None = None) -> CrawlResult:
     crawler = WebCrawler(base_url, max_depth=max_depth, max_pages=max_pages)
     return crawler.crawl()
 

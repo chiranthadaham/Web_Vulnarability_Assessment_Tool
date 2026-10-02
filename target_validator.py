@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 
-def validate_url(url):
+def validate_url(url, session=None, timeout=10):
     """
     Validate a target URL.
 
@@ -108,6 +108,20 @@ def validate_url(url):
 
     except Exception:
         result["message"] = "Invalid URL."
+        return result
+
+    if session is not None:
+        import requests
+        try:
+            response = session.get(url, timeout=timeout)
+            result["reachable"] = True
+            result["status_code"] = response.status_code
+            content_type = response.headers.get("Content-Type", "").lower()
+            result["valid"] = "text/html" in content_type or "application/xhtml+xml" in content_type
+            result["message"] = "Valid web target." if result["valid"] else "Target did not return HTML content."
+        except requests.exceptions.RequestException as error:
+            result["message"] = str(error)
+            result["error_type"] = type(error).__name__
         return result
 
     # ---------------------------------------------------------
